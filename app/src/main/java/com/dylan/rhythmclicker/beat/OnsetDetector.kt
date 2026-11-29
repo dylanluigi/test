@@ -20,6 +20,11 @@ import kotlin.math.sqrt
  * Hysteresis: the pulse is "released" once d_t < ρ·peak, and a refractory
  * window prevents double triggers. Detection is frame-quantised, so the mean
  * detection delay is Δ/2 for frame interval Δ; [BeatTracker] removes that bias.
+ *
+ * Back-dating: a faint (faded) pulse may only cross the k-sigma threshold a few
+ * frames after it actually started, because noise decides which frame wins. On
+ * a trigger we walk back through a short history while d stayed above a lower
+ * threshold max(thr/2, 3s), and report the earliest such frame as the onset.
  */
 class OnsetDetector(
     private val k: Double = 6.0,
@@ -40,9 +45,27 @@ class OnsetDetector(
     private var peak = 0.0
     private var lastOnset = Long.MIN_VALUE / 2
 
+    // Ring buffer of recent idle frames: (H,) timestamps and deviations.
+    private val histT = LongArray(HIST)
+    private val histD = DoubleArray(HIST)
+    private var histN = 0
+    private var histHead = 0
+
+    companion object {
+        const val NONE = Long.MIN_VALUE
+        private const val HIST = 12
+        private const val BACKDATE_MAX_NS = 150_000_000L
+    }
+
+    private fun push(t: Long, d: Double) {
+        histT[histHead] = t; histD[histHead] = d
+        histHead = (histHead + 1) % HIST
+        if (histN < HIST) histN++
+    }
+
     fun reset() {
         initialized = false; active = false; s = 1.0; peak = 0.0
-        lastOnset = Long.MIN_VALUE / 2
+        lastOnset = Long.MIN_VALUE / 2; histN = 0; histHead = 0
     }
 
     private fun dist(c: DoubleArray): Double {
@@ -57,27 +80,30 @@ class OnsetDetector(
     /**
      * @param tNs frame timestamp (ns, monotonic clock)
      * @param c   (3,) mean RGB of the region, components in [0, 255]
-     * @return true iff this frame is a pulse onset
+     * @return onset time (ns, possibly back-dated) or [NONE]
      */
-    fun update(tNs: Long, c: DoubleArray): Boolean {
+    fun update(tNs: Long, c: DoubleArray): Long {
         if (!initialized) {
             c.copyInto(b); t0 = tNs; initialized = true
-            return false
+            return NONE
         }
         val d = dist(c)
         if (tNs - t0 < warmupNs) {          // learn baseline + noise first
             emaBaseline(c, 0.2); s += 0.2 * (d - s)
-            return false
+            return NONE
         }
         if (!active) {
             val thr = max(k * s, dMin)
             if (d > thr) {
                 if (tNs - lastOnset > refractoryNs) {
-                    active = true; activeSince = tNs; peak = d; lastOnset = tNs
-                    return true
+                    val onset = backdate(tNs, max(0.5 * thr, 3.0 * s))
+                    active = true; activeSince = tNs; peak = d; lastOnset = onset
+                    histN = 0
+                    return onset
                 }
-                return false                // don't adapt baseline toward a flash
+                return NONE                 // don't adapt baseline toward a flash
             }
+            push(tNs, d)
             emaBaseline(c, alphaB)
             s = max(s + alphaS * (d - s), 0.5)
         } else {
@@ -89,6 +115,18 @@ class OnsetDetector(
                 c.copyInto(b); active = false
             }
         }
-        return false
+        return NONE
+    }
+
+    /** Earliest t in the contiguous run of recent frames with d > low. */
+    private fun backdate(tNs: Long, low: Double): Long {
+        var onset = tNs
+        for (j in 1..histN) {
+            val idx = (histHead - j + HIST) % HIST
+            if (histD[idx] <= low || tNs - histT[idx] > BACKDATE_MAX_NS) break
+            if (histT[idx] <= lastOnset) break
+            onset = histT[idx]
+        }
+        return onset
     }
 }

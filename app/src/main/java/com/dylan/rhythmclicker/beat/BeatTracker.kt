@@ -3,6 +3,7 @@ package com.dylan.rhythmclicker.beat
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.max
+import kotlin.math.min
 
 enum class TrackState { IDLE, LISTENING, LOCKED, FREE_RUNNING }
 
@@ -12,8 +13,8 @@ enum class TrackState { IDLE, LISTENING, LOCKED, FREE_RUNNING }
  * States:
  *  - LISTENING:    collecting onsets until a fit with ≥ minOnsets inliers and a
  *                  small residual exists.
- *  - LOCKED:       pulse still visible; on-grid onsets (|r| < 0.25·T) refine the
- *                  fit, off-grid ones are ignored.
+ *  - LOCKED:       pulse still visible; on-grid onsets (|r| < min(T/4,
+ *                  max(4σ, 25 ms))) refine the fit, off-grid ones are ignored.
  *  - FREE_RUNNING: no onset for > 2.5·T (the pulse faded); the last fit is
  *                  extrapolated and further onsets are ignored, so feedback
  *                  flashes from the app under test can't drag the grid.
@@ -50,22 +51,24 @@ class BeatTracker(
     /** @param rgb (3,) mean RGB of the sense region at frame time tNs. */
     @Synchronized fun onFrame(tNs: Long, rgb: DoubleArray) {
         if (state == TrackState.IDLE) return
-        val isOnset = detector.update(tNs, rgb)
+        val onsetNs = detector.update(tNs, rgb)
 
         val f = fit
         if (state == TrackState.LOCKED && f != null && tNs - lastOnsetNs > 2.5 * f.period) {
             state = TrackState.FREE_RUNNING
         }
-        if (!isOnset) return
+        if (onsetNs == OnsetDetector.NONE) return
         onsetCount++
-        val o = (tNs - onsetBiasNs).toDouble()
+        val o = (onsetNs - onsetBiasNs).toDouble()
 
         when (state) {
             TrackState.LISTENING -> { accept(o, tNs); tryFit() }
             TrackState.LOCKED -> {
                 if (f == null) return
+                // Gate: within ~4σ of the grid (≥ 25 ms), never beyond T/4.
+                val gate = min(0.25 * f.period, max(4.0 * f.residSd, 25e6))
                 val k = Math.rint((o - f.phi) / f.period)
-                if (abs(o - f.beatTime(k)) < 0.25 * f.period) {
+                if (abs(o - f.beatTime(k)) < gate) {
                     lastOnsetNs = tNs           // still visible: stay LOCKED
                     if (refine) { accept(o, tNs); tryFit() }
                 }
