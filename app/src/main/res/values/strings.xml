@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Rhythm Clicker</string>
+    <string name="a11y_desc">Injects taps at the position you choose, timed to the detected rhythm. Used only while Rhythm Clicker is armed.</string>
+</resources>
