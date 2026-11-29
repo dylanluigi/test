@@ -94,6 +94,38 @@ class BeatTrackerTest {
         }
     }
 
+    /** Slowly decaying glow (τ = 0.25·T): must give one onset per beat, not two. */
+    @Test
+    fun decayingGlowIsNotDoubleCounted() {
+        for (bpm in doubleArrayOf(54.0, 108.0)) {
+            for (seed in 0L until 20L) {
+                val rng = Random(seed)
+                val periodNs = 60e9 / bpm
+                val phiNs = 0.3e9 + rng.nextDouble() * periodNs
+                val nF = (14.0 * 60).toInt()
+                val frames = LongArray(nF) { (it * 1e9 / 60 + rng.nextGaussian() * 2e6).toLong() }.also { it.sort() }
+                val tr = BeatTracker(onsetBiasNs = 8_333_333L)
+                tr.arm()
+                for (t in frames) {
+                    var lvl = 0.0                                   // glow level at frame t
+                    for (n in 0 until 8) {
+                        val dt = t - (phiNs + n * periodNs)
+                        if (dt >= 0 && dt < 0.9 * periodNs) lvl += 120.0 * 0.8.pow(n) * Math.exp(-dt / (0.25 * periodNs))
+                    }
+                    val rgb = doubleArrayOf(                        // (3,)
+                        30 + lvl + rng.nextGaussian() * 2, 30 + 0.9 * lvl + rng.nextGaussian() * 2,
+                        40 + 0.2 * lvl + rng.nextGaussian() * 2,
+                    )
+                    tr.onFrame(t, rgb)
+                }
+                val f = tr.fit
+                assertNotNull("bpm=$bpm seed=$seed no fit", f)
+                assertEquals("bpm=$bpm seed=$seed", bpm, f!!.bpm, 1.0)
+                assertTrue("bpm=$bpm seed=$seed onsets=${tr.onsetCount}", tr.onsetCount <= 8)
+            }
+        }
+    }
+
     @Test
     fun nextTapTimeIsOnGridAndMonotone() {
         val sim = simulate(7L, 120.0)

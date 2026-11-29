@@ -37,6 +37,8 @@ class BeatTracker(
     @Volatile var fit: BeatFit? = null; private set
     @Volatile var onsetCount: Int = 0; private set
     @Volatile var refine: Boolean = true
+    /** Tap period = detected period × multiplier (2 = every other flash, ½ = double time). */
+    @Volatile var beatMultiplier: Double = 1.0
 
     private val onsets = ArrayDeque<Double>()   // (≤ maxOnsets,) accepted onsets, ns
     private var lastOnsetNs = 0L
@@ -102,8 +104,9 @@ class BeatTracker(
     @Synchronized fun nextTapTime(notBeforeNs: Long, lastTapNs: Long, offsetNs: Long): Long? {
         if (state != TrackState.LOCKED && state != TrackState.FREE_RUNNING) return null
         val f = fit ?: return null
-        val after = max(notBeforeNs.toDouble(), lastTapNs + 0.5 * f.period)
-        val k = ceil((after - offsetNs - f.phi) / f.period)
-        return (f.beatTime(k) + offsetNs).toLong()
+        val p = f.period * beatMultiplier
+        val after = max(notBeforeNs.toDouble(), lastTapNs + 0.5 * p)
+        val k = ceil((after - offsetNs - f.phi) / p)
+        return (f.phi + k * p + offsetNs).toLong()
     }
 }

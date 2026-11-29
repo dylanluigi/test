@@ -83,6 +83,7 @@ class RhythmService : Service() {
     private lateinit var status: TextView
     private lateinit var offsetLabel: TextView
     private lateinit var refineBtn: TextView
+    private lateinit var multBtn: TextView
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -271,6 +272,10 @@ class RhythmService : Service() {
             tracker.refine = !tracker.refine
             refineBtn.text = if (tracker.refine) "Refine: on" else "Refine: off"
         }
+        multBtn = button("Beat ×1") {
+            tracker.beatMultiplier = when (tracker.beatMultiplier) { 1.0 -> 2.0; 2.0 -> 0.5; else -> 1.0 }
+            multBtn.text = when (tracker.beatMultiplier) { 2.0 -> "Beat ×2"; 0.5 -> "Beat ×½"; else -> "Beat ×1" }
+        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = dp(8f).toInt(); setPadding(p, p, p, p)
@@ -278,7 +283,7 @@ class RhythmService : Service() {
             addView(status)
             addView(row(button("Arm") { arm() }, button("Stop") { disarm() }, button("Quit") { stopSelf() }))
             addView(row(button("−10ms") { nudge(-10) }, offsetLabel, button("+10ms") { nudge(10) }))
-            addView(row(button("−1") { nudge(-1) }, button("+1") { nudge(1) }, refineBtn))
+            addView(row(button("−1") { nudge(-1) }, button("+1") { nudge(1) }, refineBtn, multBtn))
         }
         val lp = overlayParams(
             WindowManager.LayoutParams.WRAP_CONTENT, WindowManager.LayoutParams.WRAP_CONTENT,
@@ -352,8 +357,9 @@ class RhythmService : Service() {
                         }
                     )
                     if (f != null) {
-                        append("\n%.2f BPM  T=%.1f ms  σ=%.1f ms  n=%d".format(
-                            f.bpm, f.period / 1e6, f.residSd / 1e6, f.nInliers))
+                        append("\n%.2f BPM (tapping %.2f)  σ=%.1f ms  n=%d".format(
+                            f.bpm, f.bpm / tracker.beatMultiplier, f.residSd / 1e6, f.nInliers))
+                        append("\nflashes seen ${tracker.onsetCount}")
                         append("\ntaps ${scheduler.tapCount}  ±1σ drift @+32 beats: %.1f ms".format(
                             f.predictionSd(f.nBar + 32) / 1e6))
                     }
