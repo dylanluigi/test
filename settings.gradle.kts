@@ -14,3 +14,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "RhythmClicker"
 include(":app")
+include(":thermostat")
