@@ -1,0 +1,579 @@
+# =====================================================================================
+#  thermostat.yaml — FINAL firmware: ESP32 OpenTherm thermostat for the Baxi Victoria
+#  Condens 24/24. ESP32 DevKit V1 + DIYLESS Master OpenTherm Shield + SH1106 OLED +
+#  KY-040 knob + SHT30.  Requires ESPHome 2024.11 or newer (validated on 2026.11.1).
+#
+#  Design rule: the ESP32 is the brain, Home Assistant is the remote. Everything below
+#  (sensor median, control loop, schedule, display, knob) runs on the ESP32, so heating
+#  keeps working if Wi-Fi or Home Assistant are down.
+#
+#  Control law (see the project doc, "How the control works"):
+#     e        = T_set − T_room                         room error, °C
+#     u        = PID(e) ∈ [0, 1]                         heat demand (ESPHome pid climate)
+#     T_curve  = T_set + k·(T_set − T_out)               weather curve (steady-state heat balance)
+#     T_ceil   = clamp(T_curve + 10, 35, T_max)          weather-scheduled ceiling
+#     T_flow   = T_min + u·(T_ceil − T_min)   if u ≥ 0.01, else 0 (CH off)
+#  If the room temperature is unknown: T_flow = clamp(T_curve, T_min, 45) (open loop).
+#  If Home Assistant has been away > 3 h: T_out = ${t_out_fallback} °C.
+# =====================================================================================
+
+substitutions:
+  screen_top: "22"          # first usable OLED row. 22 = current panel (top rows faulty); set "0" for a good screen
+  comfort_temp: "21.0"      # default day setpoint, °C
+  eco_temp: "18.0"          # default night setpoint, °C
+  flow_min: "25.0"          # T_min: lowest useful flow temperature, °C
+  flow_max: "60.0"          # T_max: highest flow temperature we ever ask for, °C
+  wc_slope: "1.3"           # k: weather-curve slope (typ. 1.0–1.5 for radiators)
+  t_out_fallback: "8.0"     # T_out used when Home Assistant is unreachable, °C
+  sht_offset: "-1.5"        # SHT30 calibration offset, °C. 2026-12-03: read 21.0 vs 19.5 real
+  outdoor_entity: "sensor.outdoor_temperature"   # HA entity with the outside temperature
+  screen_timeout_ms: "45000"                      # OLED off after 45 s without touching the knob
+
+esphome:
+  name: thermostat
+  friendly_name: Thermostat
+  on_boot:
+    priority: -100
+    then:
+      - script.execute: wake_screen
+
+packages:
+  common: !include common.yaml
+
+logger:
+  level: INFO               # DEBUG is noisy with OpenTherm; raise it while troubleshooting
+
+# ------------------------------------------------------------------ clock & schedule
+time:
+  - platform: sntp          # needs internet; without it the schedule pauses but heating holds its setpoint
+    id: sntp_time
+    timezone: Europe/Madrid
+    on_time:
+      # Weekdays: comfort 06:30. Weekend: comfort 08:30. Every night: eco 23:00.
+      - seconds: 0
+        minutes: 30
+        hours: 6
+        days_of_week: MON-FRI
+        then:
+          - script.execute:
+              id: schedule_set
+              comfort: true
+      - seconds: 0
+        minutes: 30
+        hours: 8
+        days_of_week: SAT,SUN
+        then:
+          - script.execute:
+              id: schedule_set
+              comfort: true
+      - seconds: 0
+        minutes: 0
+        hours: 23
+        then:
+          - script.execute:
+              id: schedule_set
+              comfort: false
+
+# ------------------------------------------------------------------ state
+globals:
+  - id: pid_demand          # u ∈ [0,1], written by the PID climate through pid_out
+    type: float
+    initial_value: "0.0"
+  - id: page                # 0 = heating, 1 = hot water, 2 = boiler info
+    type: int
+    initial_value: "0"
+  - id: screen_on
+    type: bool
+    initial_value: "true"
+  - id: woke_by_press       # true if the current button press only woke the screen
+    type: bool
+    initial_value: "false"
+  - id: last_input_ms
+    type: uint32_t
+    initial_value: "0"
+  - id: last_ha_ms          # last time the Home Assistant API was connected
+    type: uint32_t
+    initial_value: "0"
+  - id: last_boiler_ms      # last time the boiler answered (flow temperature received)
+    type: uint32_t
+    initial_value: "0"
+
+# ------------------------------------------------------------------ remote control (cloud MQTT, EMQX Serverless)
+mqtt:                        # works from anywhere; thermostat keeps running locally if the internet/broker is down
+  broker: !secret mqtt_broker
+  port: 8883                         # TLS only
+  username: !secret mqtt_username
+  password: !secret mqtt_password
+  client_id: thermostat-esp32
+  keepalive: 60s
+  topic_prefix: thermostat
+  discovery: false
+  log_topic: null                    # don't mirror logs to the cloud (saves free quota)
+  reboot_timeout: 0s                 # NEVER reboot because the cloud is unreachable
+  birth_message: {topic: thermostat/status, payload: online, retain: true}
+  will_message: {topic: thermostat/status, payload: offline, retain: true}
+  certificate_authority: |           # DigiCert Global Root G2 (EMQX Serverless CA), SHA256 CB:3C:CB:B7...CB:5F
+    -----BEGIN CERTIFICATE-----
+    MIIDjjCCAnagAwIBAgIQAzrx5qcRqaC7KGSxHQn65TANBgkqhkiG9w0BAQsFADBh
+    MQswCQYDVQQGEwJVUzEVMBMGA1UEChMMRGlnaUNlcnQgSW5jMRkwFwYDVQQLExB3
+    d3cuZGlnaWNlcnQuY29tMSAwHgYDVQQDExdEaWdpQ2VydCBHbG9iYWwgUm9vdCBH
+    MjAeFw0xMzA4MDExMjAwMDBaFw0zODAxMTUxMjAwMDBaMGExCzAJBgNVBAYTAlVT
+    MRUwEwYDVQQKEwxEaWdpQ2VydCBJbmMxGTAXBgNVBAsTEHd3dy5kaWdpY2VydC5j
+    b20xIDAeBgNVBAMTF0RpZ2lDZXJ0IEdsb2JhbCBSb290IEcyMIIBIjANBgkqhkiG
+    9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuzfNNNx7a8myaJCtSnX/RrohCgiN9RlUyfuI
+    2/Ou8jqJkTx65qsGGmvPrC3oXgkkRLpimn7Wo6h+4FR1IAWsULecYxpsMNzaHxmx
+    1x7e/dfgy5SDN67sH0NO3Xss0r0upS/kqbitOtSZpLYl6ZtrAGCSYP9PIUkY92eQ
+    q2EGnI/yuum06ZIya7XzV+hdG82MHauVBJVJ8zUtluNJbd134/tJS7SsVQepj5Wz
+    tCO7TG1F8PapspUwtP1MVYwnSlcUfIKdzXOS0xZKBgyMUNGPHgm+F6HmIcr9g+UQ
+    vIOlCsRnKPZzFBQ9RnbDhxSJITRNrw9FDKZJobq7nMWxM4MphQIDAQABo0IwQDAP
+    BgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBhjAdBgNVHQ4EFgQUTiJUIBiV
+    5uNu5g/6+rkS7QYXjzkwDQYJKoZIhvcNAQELBQADggEBAGBnKJRvDkhj6zHd6mcY
+    1Yl9PMWLSn/pvtsrF9+wX3N3KjITOYFnQoQj8kVnNeyIv/iPsGEMNKSuIEyExtv4
+    NeF22d+mQrvHRAiGfzZ0JFrabA0UWTW98kndth/Jsw1HKj2ZL7tcu7XUIOGZX1NG
+    Fdtom/DzMNU+MeKNhJ7jitralj41E6Vf8PlwUHBHQRFXGU7Aj64GxJUTFy8bJZ91
+    8rGOmaFvE7FBcf6IKshPECBV1/MUReXgRPTqh5Uykw7+U0b6LJ3/iyK5S9kJRaTe
+    pLiaWN0bfVKfjllDiIGknibVb63dDcY3fe0Dkhvld1927jyNxF1WW6LZZm6zNTfl
+    MrY=
+    -----END CERTIFICATE-----
+
+# ------------------------------------------------------------------ buses & boiler
+web_server:                  # control/status page at http://<ESP32 IP>/ (works without Home Assistant)
+  port: 80
+
+i2c:                         # two separate buses so a faulty sensor can't block the screen
+  - id: bus_oled               # OLED (0x3C)
+    sda: GPIO26
+    scl: GPIO25
+    frequency: 400kHz
+  - id: bus_sht                # SHT30 (0x44) on its own pins
+    sda: GPIO22
+    scl: GPIO23
+    frequency: 100kHz
+
+opentherm:
+  in_pin: GPIO14            # shield D2
+  out_pin: GPIO13           # shield D1
+  t_set: flow_request       # the flow setpoint we compute below; 0 => heating bit off
+  sync_mode: false          # set true when the Bluetooth room sensors are added (fewer dropped frames)
+
+# ------------------------------------------------------------------ outputs & control
+output:
+  - platform: template      # receives the PID demand u ∈ [0,1]; the flow mapping is in flow_request
+    id: pid_out
+    type: float
+    write_action:
+      - lambda: id(pid_demand) = state;
+
+climate:
+  - platform: pid
+    id: heat
+    name: "Heating"
+    sensor: t_room
+    default_target_temperature: ${comfort_temp}
+    heat_output: pid_out
+    visual:
+      min_temperature: 10
+      max_temperature: 26
+      temperature_step: 0.5
+    control_parameters:
+      # Units: u per °C (kp) and u per °C·s (ki). kp = 0.4 → 1 °C error ≈ +12 °C flow;
+      # ki = kp / 1800 → integral time ≈ 30 min (radiator + room time constant).
+      kp: 0.4
+      ki: 0.00022
+      kd: 0.0
+      min_integral: 0.0
+      max_integral: 1.0
+      output_averaging_samples: 2
+
+number:
+  - platform: opentherm
+    t_dhw_set:
+      name: "Hot water setpoint"
+      id: dhw_set
+      min_value: 40
+      max_value: 60
+      step: 1
+      initial_value: 50
+      restore_value: true
+  - platform: template
+    name: "Comfort temperature"
+    id: comfort_set
+    optimistic: true
+    restore_value: true
+    initial_value: ${comfort_temp}
+    min_value: 15
+    max_value: 25
+    step: 0.5
+    unit_of_measurement: "°C"
+  - platform: template
+    name: "Eco temperature"
+    id: eco_set
+    optimistic: true
+    restore_value: true
+    initial_value: ${eco_temp}
+    min_value: 10
+    max_value: 22
+    step: 0.5
+    unit_of_measurement: "°C"
+
+switch:
+  - platform: opentherm
+    dhw_enable:
+      name: "Hot water enabled"
+      id: dhw_on
+      restore_mode: RESTORE_DEFAULT_ON
+  - platform: template
+    name: "Schedule enabled"
+    id: schedule_on
+    optimistic: true
+    restore_mode: RESTORE_DEFAULT_ON
+
+# ------------------------------------------------------------------ sensors
+sensor:
+  # --- the main unit's own sensor
+  - platform: sht3xd
+    i2c_id: bus_sht
+    address: 0x44
+    update_interval: 30s
+    temperature:
+      name: "Main unit temperature"
+      id: t_sht
+      filters:
+        - offset: ${sht_offset}
+    humidity:
+      name: "Main unit humidity"
+      id: rh_sht
+
+  # --- Bluetooth room sensors (LYWSD03MMC with pvvx firmware): uncomment when bought.
+  #     Also uncomment esp32_ble_tracker at the bottom, set sync_mode: true above,
+  #     and add id(t_ble1), id(t_ble2) to the list in t_room.
+  # - platform: pvvx_mithermometer
+  #   mac_address: "A4:C1:38:XX:XX:XX"
+  #   temperature:
+  #     name: "Bedroom temperature"
+  #     id: t_ble1
+  #     filters:
+  #       - timeout:
+  #           timeout: 15min      # stale reading => NaN => dropped from the median
+  #           value: !lambda return NAN;
+
+  # --- the controlled variable: median of all fresh room readings
+  - platform: template
+    name: "Room temperature"
+    id: t_room
+    unit_of_measurement: "°C"
+    device_class: temperature
+    state_class: measurement
+    accuracy_decimals: 1
+    update_interval: 30s
+    lambda: |-
+      // Median of the valid readings. NaN (missing/stale) readings are dropped.
+      // n odd: middle value; n even: mean of the two middle values; n = 0: NaN.
+      std::vector<float> v;
+      for (auto *s : {id(t_sht) /*, id(t_ble1), id(t_ble2) */}) {
+        if (s->has_state() && !std::isnan(s->state)) v.push_back(s->state);
+      }
+      if (v.empty()) return NAN;
+      std::sort(v.begin(), v.end());
+      const size_t n = v.size();
+      return (n % 2) ? v[n / 2] : 0.5f * (v[n / 2 - 1] + v[n / 2]);
+
+  # --- outside temperature from Home Assistant (weather integration)
+  - platform: homeassistant
+    id: t_out_ha
+    entity_id: ${outdoor_entity}
+    internal: true
+  - platform: template
+    name: "Outside temperature used"
+    id: t_out
+    unit_of_measurement: "°C"
+    device_class: temperature
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: |-
+      const bool ha_recent = (millis() - id(last_ha_ms)) < 3UL * 3600UL * 1000UL;
+      if (ha_recent && id(t_out_ha).has_state() && !std::isnan(id(t_out_ha).state))
+        return id(t_out_ha).state;
+      return (float) ${t_out_fallback};
+
+  # --- the flow temperature we ask the boiler for (0 = no heating)
+  - platform: template
+    name: "Flow setpoint requested"
+    id: flow_request
+    unit_of_measurement: "°C"
+    device_class: temperature
+    accuracy_decimals: 1
+    update_interval: 10s
+    lambda: |-
+      auto clampf = [](float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); };
+      const float T_MIN = ${flow_min}, T_MAX = ${flow_max}, K = ${wc_slope};
+      if (id(heat).mode == climate::CLIMATE_MODE_OFF) return 0.0f;
+      const float t_set = id(heat).target_temperature;
+      const float tout = std::isnan(id(t_out).state) ? (float) ${t_out_fallback} : id(t_out).state;
+      // Weather curve: at steady state, heat loss UA·(T_set − T_out) must equal radiator
+      // output, which grows with (T_flow − T_room); to first order T_flow − T_set ∝ T_set − T_out.
+      const float curve = t_set + K * (t_set - tout);
+      if (std::isnan(id(t_room).state)) {
+        // No room reading at all: run open loop on the curve, capped low for safety.
+        return clampf(curve, T_MIN, 45.0f);
+      }
+      const float u = id(pid_demand);
+      if (u < 0.01f) return 0.0f;                    // no demand: CH bit off, boiler idles
+      const float ceil_t = clampf(curve + 10.0f, 35.0f, T_MAX);
+      return T_MIN + u * (ceil_t - T_MIN);
+
+  - platform: pid
+    climate_id: heat
+    name: "Heat demand"
+    type: HEAT
+
+  # --- boiler data (OpenTherm)
+  - platform: opentherm
+    t_boiler:
+      name: "Boiler flow temperature"
+      id: t_flow
+      on_value:
+        - lambda: id(last_boiler_ms) = millis();
+    t_ret:
+      name: "Boiler return temperature"
+      id: t_return
+    rel_mod_level:
+      name: "Boiler modulation"
+      id: modulation
+    # Not polled: this Baxi doesn't support DHW temperature, CH pressure or OEM fault code
+    # (each request just timed out, ~18 timeouts/min). Re-add t_dhw / ch_pressure / oem_fault_code if the boiler changes.
+
+  - platform: wifi_signal
+    name: "Wi-Fi signal"
+    update_interval: 60s
+
+  # --- KY-040 rotary encoder: each click changes the value on the current page
+  - platform: rotary_encoder
+    id: knob
+    internal: true
+    pin_a:
+      number: GPIO32         # CLK
+    pin_b:
+      number: GPIO34         # DT (input-only; KY-040 pull-up)
+    resolution: 1
+    on_clockwise:
+      - script.execute:
+          id: knob_turn
+          dir: 1
+    on_anticlockwise:
+      - script.execute:
+          id: knob_turn
+          dir: -1
+
+binary_sensor:
+  - platform: opentherm
+    flame_on:
+      name: "Boiler flame"
+      id: flame
+    ch_active:
+      name: "Boiler heating active"
+    dhw_active:
+      name: "Boiler hot water active"
+      id: dhw_active
+    fault_indication:
+      name: "Boiler fault"
+      id: boiler_fault
+
+  - platform: template
+    name: "Boiler connected"
+    id: boiler_ok
+    device_class: connectivity
+    lambda: |-
+      return id(last_boiler_ms) != 0 && (millis() - id(last_boiler_ms)) < 120000UL;
+
+  - platform: gpio           # KY-040 push button
+    id: knob_btn
+    internal: true
+    pin:
+      number: GPIO35       # KY-040 SW; input-only, uses the KY-040's own pull-up
+      inverted: true
+      mode:
+        input: true
+    filters:
+      - delayed_on: 20ms
+      - delayed_off: 20ms
+    on_press:
+      - lambda: id(woke_by_press) = !id(screen_on);
+      - script.execute: wake_screen
+    on_click:
+      - min_length: 20ms     # short press: next page
+        max_length: 600ms
+        then:
+          - lambda: |-
+              if (!id(woke_by_press)) id(page) = (id(page) + 1) % 3;
+      - min_length: 1s       # long press: toggle heating (page 0) or hot water (page 1)
+        max_length: 5s
+        then:
+          - lambda: |-
+              if (id(woke_by_press)) return;
+              if (id(page) == 0) {
+                auto call = id(heat).make_call();
+                call.set_mode(id(heat).mode == climate::CLIMATE_MODE_OFF ? climate::CLIMATE_MODE_HEAT
+                                                                         : climate::CLIMATE_MODE_OFF);
+                call.perform();
+              } else if (id(page) == 1) {
+                id(dhw_on).toggle();
+              }
+
+  # Rotary encoder is declared as a sensor platform; its turn events drive knob_turn.
+  - platform: status
+    name: "Thermostat online"
+    id: ha_ok
+  - platform: template
+    id: wifi_ok
+    internal: true
+    lambda: return wifi::global_wifi_component->is_connected();
+
+# ------------------------------------------------------------------ scripts
+script:
+  - id: wake_screen
+    then:
+      - lambda: |-
+          id(last_input_ms) = millis();
+          if (!id(screen_on)) { id(oled).turn_on(); id(screen_on) = true; }
+
+  - id: knob_turn
+    mode: queued
+    max_runs: 8
+    parameters:
+      dir: int
+    then:
+      - lambda: |-
+          const bool was_off = !id(screen_on);
+          id(wake_screen).execute();
+          if (was_off) return;                       // first click only wakes the screen
+          auto clampf = [](float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); };
+          if (id(page) == 0) {
+            auto call = id(heat).make_call();
+            call.set_target_temperature(clampf(id(heat).target_temperature + 0.5f * dir, 10.0f, 26.0f));
+            call.perform();
+          } else if (id(page) == 1) {
+            auto call = id(dhw_set).make_call();
+            call.set_value(clampf(id(dhw_set).state + 1.0f * dir, 40.0f, 60.0f));
+            call.perform();
+          }
+
+  - id: schedule_set
+    parameters:
+      comfort: bool
+    then:
+      - if:
+          condition:
+            switch.is_on: schedule_on
+          then:
+            - lambda: |-
+                auto call = id(heat).make_call();
+                call.set_target_temperature(comfort ? id(comfort_set).state : id(eco_set).state);
+                call.perform();
+
+# ------------------------------------------------------------------ housekeeping
+interval:
+  - interval: 1s
+    then:
+      - lambda: |-
+          if (id(screen_on) && (millis() - id(last_input_ms)) > ${screen_timeout_ms}) {
+            id(oled).turn_off();                     // OLEDs burn in: keep it dark when idle
+            id(screen_on) = false;
+            id(page) = 0;
+          }
+  - interval: 30s
+    then:
+      - if:
+          condition:
+            api.connected:
+          then:
+            - lambda: id(last_ha_ms) = millis();
+
+# ------------------------------------------------------------------ display
+font:
+  - file:                 # heavier weight survives 1-bit rendering better than Regular
+      type: gfonts
+      family: Roboto
+      weight: medium
+    id: f_small
+    size: 11              # status page packs 4 lines at 12 px pitch; tune once seen on the real screen
+    glyphs: " !\"#%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[]_abcdefghijklmnopqrstuvwxyz°"
+  - file: "gfonts://Roboto"
+    id: f_big
+    size: 32
+    glyphs: " -.0123456789°"
+  - file: {type: gfonts, family: Roboto, weight: medium}
+    id: f_mid               # big value in the compact layout (screen_top > 0)
+    size: 24
+    glyphs: " -.0123456789°"
+
+display:
+  - platform: ssd1306_i2c
+    i2c_id: bus_oled
+    model: "SH1106 128x64"
+    address: 0x3C
+    id: oled
+    update_interval: 1s
+    lambda: |-
+      // Two layouts. Full (screen_top = 0): title bar y 0-12, big value centred at y 38, footer at y 63.
+      // Compact (screen_top > 0): everything lives in rows T..63, for a panel whose top rows are faulty.
+      const int T = ${screen_top};
+      const bool boiler = id(boiler_ok).state;
+      auto status = [&](bool on) -> const char * {
+        if (!boiler) return "NO BOILER";
+        if (id(boiler_fault).state) return "FAULT";
+        return on ? "ON" : "OFF";
+      };
+      if (T > 0) {
+        if (id(page) == 0) {
+          const bool on = id(heat).mode != climate::CLIMATE_MODE_OFF;
+          it.print(0, T, id(f_small), id(flame).state && !id(dhw_active).state ? "HEATING *" : "HEATING");
+          it.print(127, T, id(f_small), TextAlign::TOP_RIGHT, status(on));
+          if (std::isnan(id(t_room).state)) it.print(0, 63, id(f_small), TextAlign::BOTTOM_LEFT, "NO SENSOR");  // short: must fit beside "Flow 46°"
+          else it.printf(0, 63, id(f_mid), TextAlign::BOTTOM_LEFT, "%.1f°", id(t_room).state);
+          it.printf(127, T + 14, id(f_small), TextAlign::TOP_RIGHT, "Set %.1f°", id(heat).target_temperature);
+          if (id(flow_request).state > 0) it.printf(127, 63, id(f_small), TextAlign::BOTTOM_RIGHT, "Flow %.0f°", id(flow_request).state);
+        } else if (id(page) == 1) {
+          it.print(0, T, id(f_small), id(dhw_active).state ? "HOT WATER *" : "HOT WATER");
+          it.print(127, T, id(f_small), TextAlign::TOP_RIGHT, status(id(dhw_on).state));
+          it.printf(0, 63, id(f_mid), TextAlign::BOTTOM_LEFT, "%.0f°", id(dhw_set).state);
+          it.print(127, 63, id(f_small), TextAlign::BOTTOM_RIGHT, "hold: on/off");
+        } else {
+          // 4 lines at a 10-row pitch fill rows T..T+41
+          it.printf(0, T,      id(f_small), "Flow %.0f°  Ret %.0f°", id(t_flow).state, id(t_return).state);
+          it.printf(0, T + 10, id(f_small), "Mod %.0f%%", id(modulation).state);
+          it.printf(0, T + 20, id(f_small), "Out %.0f°", id(t_out).state);
+          it.printf(0, T + 30, id(f_small), "WiFi %s  HA %s", id(wifi_ok).state ? "ok" : "--", id(ha_ok).state ? "ok" : "--");
+        }
+        return;
+      }
+      auto header = [&](const char *title, bool on) {
+        it.print(0, 0, id(f_small), title);
+        if (!boiler) it.print(127, 0, id(f_small), TextAlign::TOP_RIGHT, "NO BOILER");
+        else if (id(boiler_fault).state) it.print(127, 0, id(f_small), TextAlign::TOP_RIGHT, "FAULT");
+        else it.print(127, 0, id(f_small), TextAlign::TOP_RIGHT, on ? "ON" : "OFF");
+        it.horizontal_line(0, 13, 128);
+      };
+      if (id(page) == 0) {
+        const bool on = id(heat).mode != climate::CLIMATE_MODE_OFF;
+        header(id(flame).state && !id(dhw_active).state ? "HEATING  *" : "HEATING", on);
+        if (std::isnan(id(t_room).state)) it.print(64, 38, id(f_small), TextAlign::CENTER, "NO ROOM SENSOR");
+        else it.printf(64, 38, id(f_big), TextAlign::CENTER, "%.1f°", id(t_room).state);
+        it.printf(0, 63, id(f_small), TextAlign::BOTTOM_LEFT, "Set %.1f°", id(heat).target_temperature);
+        if (id(flow_request).state > 0) it.printf(127, 63, id(f_small), TextAlign::BOTTOM_RIGHT, "Flow %.0f°", id(flow_request).state);
+      } else if (id(page) == 1) {
+        header(id(dhw_active).state ? "HOT WATER  *" : "HOT WATER", id(dhw_on).state);
+        it.printf(64, 38, id(f_big), TextAlign::CENTER, "%.0f°", id(dhw_set).state);
+        it.print(127, 63, id(f_small), TextAlign::BOTTOM_RIGHT, "hold: on/off");
+      } else {
+        header("BOILER", boiler);
+        it.printf(0, 16, id(f_small), "Flow %.0f°  Ret %.0f°", id(t_flow).state, id(t_return).state);
+        it.printf(0, 28, id(f_small), "Mod %.0f%%", id(modulation).state);
+        it.printf(0, 40, id(f_small), "Out %.0f°", id(t_out).state);
+        it.printf(0, 52, id(f_small), "WiFi %s  HA %s", id(wifi_ok).state ? "ok" : "--", id(ha_ok).state ? "ok" : "--");
+      }
+
+# ------------------------------------------------------------------ Bluetooth (later)
+# esp32_ble_tracker:
+#   scan_parameters:
+#     active: false          # passive scan is enough for pvvx advertising, and lighter on timing
