@@ -116,7 +116,8 @@ fun HomeScreen(
 private fun actionText(s: ThermostatState): String = when {
     s.online == false -> "Thermostat is offline"
     s.mode == "off" -> "Heating is switched off"
-    s.action == "heating" -> "Warming up to ${s.target.deg()}C"
+    s.action == "heating" && s.flame == true -> "Warming up to ${s.target.deg()}C"
+    s.action == "heating" -> "Heat requested, boiler resting"
     s.action == "idle" -> "At temperature"
     else -> "Waiting for data"
 }

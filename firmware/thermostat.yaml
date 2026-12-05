@@ -182,7 +182,7 @@ climate:
       ki: 0.00022
       kd: 0.0
       min_integral: 0.0
-      max_integral: 1.0
+      max_integral: 0.6         # caps wind-up; 0.6 is ample for steady-state heat loss here
       output_averaging_samples: 2
 
 number:
@@ -488,6 +488,16 @@ interval:
             api.connected:
           then:
             - lambda: id(last_ha_ms) = millis();
+  # Anti-windup: once the room is clearly above target, drop the stored integral demand.
+  # Without this a long warm-up (I term at its cap) kept asking for heat for ~40 min after
+  # the room passed the target or the target was lowered (seen 2026-12-05: 77 % at room > target).
+  - interval: 30s
+    then:
+      - if:
+          condition:
+            lambda: 'return !std::isnan(id(t_room).state) && id(t_room).state > id(heat).target_temperature + 0.2f;'
+          then:
+            - climate.pid.reset_integral_term: heat
 
 # ------------------------------------------------------------------ display
 font:
