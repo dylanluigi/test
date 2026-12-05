@@ -25,7 +25,7 @@ class EnergyHistory(context: Context) {
                     EnergyDay(
                         burnerHours = o.f("h"), starts = o.f("s"), shortCycles = o.f("sc"),
                         condensingPct = o.f("c"), flowAvg = o.f("fa"), returnAvg = o.f("ra"),
-                        degreeDays = o.f("dd"),
+                        degreeDays = o.f("dd"), gasKwh = o.f("kwh"), costEur = o.f("eur"),
                     ),
                 )
             }.getOrNull()
@@ -48,6 +48,8 @@ class EnergyHistory(context: Context) {
                 r.day.flowAvg?.let { put("fa", it.toDouble()) }
                 r.day.returnAvg?.let { put("ra", it.toDouble()) }
                 r.day.degreeDays?.let { put("dd", it.toDouble()) }
+                r.day.gasKwh?.let { put("kwh", it.toDouble()) }
+                r.day.costEur?.let { put("eur", it.toDouble()) }
             })
         }
         prefs.edit().putString("days", arr.toString()).apply()

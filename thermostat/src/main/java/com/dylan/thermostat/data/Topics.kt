@@ -60,4 +60,8 @@ object Topics {
     const val RET_AVG_Y = "$P/sensor/avg_return_while_burning_yesterday/state"
     const val HDD = "$P/sensor/degree-days_today/state"
     const val HDD_Y = "$P/sensor/degree-days_yesterday/state"
+    const val GAS_KWH = "$P/sensor/gas_used_today/state"          // estimate: burner hours × avg kW
+    const val GAS_KWH_Y = "$P/sensor/gas_used_yesterday/state"
+    const val COST = "$P/sensor/gas_cost_today/state"              // € incl. VAT, variable part only
+    const val COST_Y = "$P/sensor/gas_cost_yesterday/state"
 }

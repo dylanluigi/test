@@ -38,6 +38,8 @@ fun EnergySection(s: ThermostatState, history: List<EnergyRecord>) {
         Spacer(Modifier.height(10.dp))
         val t = s.today; val y = s.yesterday
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            CompareRow("Gas cost (est.)", t.costEur.fmt(2, " €"), y.costEur.fmt(2, " €"))
+            CompareRow("Gas used (est.)", t.gasKwh.fmt(1, " kWh"), y.gasKwh.fmt(1, " kWh"))
             CompareRow("Burner hours", t.burnerHours.fmt(1, " h"), y.burnerHours.fmt(1, " h"))
             CompareRow("Burner starts", t.starts.fmt(0), y.starts.fmt(0))
             CompareRow("Short cycles (< 5 min)", t.shortCycles.fmt(0), y.shortCycles.fmt(0))
@@ -48,7 +50,9 @@ fun EnergySection(s: ThermostatState, history: List<EnergyRecord>) {
         }
         Spacer(Modifier.height(14.dp))
         Text(
-            "Condensing = return water below 55 °C, when the boiler is most efficient. " +
+            "Cost = gas used × your Endesa price incl. VAT (fixed 0.23 €/day not included); " +
+                "an estimate until calibrated with the gas meter. " +
+                "Condensing = return water below 55 °C, when the boiler is most efficient. " +
                 "Outside temperature from ${s.outsideSource ?: "--"}" +
                 (s.burnerHoursTotal?.let { String.format(Locale.US, " · %.0f h burner total", it) } ?: "") + ".",
             style = Type.Sub.copy(fontSize = 12.sp),
@@ -62,6 +66,7 @@ fun EnergySection(s: ThermostatState, history: List<EnergyRecord>) {
             Row(Modifier.fillMaxWidth()) {
                 Text("Day", style = Type.Sub, modifier = Modifier.weight(1.3f))
                 Text("Burner", style = Type.Sub, modifier = Modifier.weight(1f), textAlign = TextAlign.End)
+                Text("Cost", style = Type.Sub, modifier = Modifier.weight(0.9f), textAlign = TextAlign.End)
                 Text("Starts", style = Type.Sub, modifier = Modifier.weight(0.8f), textAlign = TextAlign.End)
                 Text("Cond.", style = Type.Sub, modifier = Modifier.weight(0.8f), textAlign = TextAlign.End)
                 Text("Kd", style = Type.Sub, modifier = Modifier.weight(0.7f), textAlign = TextAlign.End)
@@ -89,6 +94,7 @@ private fun HistoryRow(day: String, d: EnergyDay, maxH: Float) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(day, style = Type.Body, modifier = Modifier.weight(1.3f))
             Text(d.burnerHours.fmt(1, " h"), style = Type.Body.copy(fontWeight = FontWeight.SemiBold), modifier = Modifier.weight(1f), textAlign = TextAlign.End)
+            Text(d.costEur.fmt(2, "€"), style = Type.Body, modifier = Modifier.weight(0.9f), textAlign = TextAlign.End)
             Text(d.starts.fmt(0), style = Type.Body, modifier = Modifier.weight(0.8f), textAlign = TextAlign.End)
             Text(d.condensingPct.fmt(0, "%"), style = Type.Body, modifier = Modifier.weight(0.8f), textAlign = TextAlign.End)
             Text(d.degreeDays.fmt(1), style = Type.Body.copy(color = Palette.Muted), modifier = Modifier.weight(0.7f), textAlign = TextAlign.End)

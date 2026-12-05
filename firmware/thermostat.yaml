@@ -27,8 +27,11 @@ substitutions:
   t_out_fallback: "8.0"     # T_out used when Home Assistant is unreachable, °C
   sht_offset: "-1.5"        # SHT30 calibration offset, °C. 2026-12-03: read 21.0 vs 19.5 real
   outdoor_entity: "sensor.outdoor_temperature"   # HA entity with the outside temperature
-  latitude: "39.57"         # for the Open-Meteo outdoor temperature (town level is enough)
-  longitude: "2.65"   # Palma de Mallorca
+  latitude: "39.57"         # Palma de Mallorca (town level is enough)
+  longitude: "2.65"
+  boiler_avg_kw: "10.0"     # average boiler power while lit, kW. ESTIMATE: calibrate from the gas meter
+  gas_eur_kwh: "0.0822"     # all-in variable €/kWh (Endesa RL.1, Oct 2026): 0.093649 × (1 − 30 % discounts)
+                            #   + 0.00234 HC tax, then + 21 % VAT. Fixed 0.233 €/day is not included.
   condensing_return: "55.0" # return water below this = boiler condensing (efficient), °C
   screen_timeout_ms: "45000"                      # OLED off after 45 s without touching the knob
 
@@ -75,6 +78,8 @@ time:
           - component.update: eff_starts_yday
           - component.update: eff_short_yday
           - component.update: eff_hdd_yday
+          - component.update: eff_gas_yday
+          - component.update: eff_cost_yday
       # Weekdays: comfort 06:30. Weekend: comfort 08:30. Every night: eco 23:00.
       - seconds: 0
         minutes: 30
@@ -514,6 +519,32 @@ sensor:
     accuracy_decimals: 1
     update_interval: 15min
     lambda: return id(ret_avg_yday);
+  - platform: template
+    name: "Gas used today"
+    unit_of_measurement: "kWh"
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: return id(burn_s_today) / 3600.0f * ${boiler_avg_kw};
+  - platform: template
+    name: "Gas used yesterday"
+    id: eff_gas_yday
+    unit_of_measurement: "kWh"
+    accuracy_decimals: 1
+    update_interval: 15min
+    lambda: return id(burn_h_yday) * ${boiler_avg_kw};
+  - platform: template
+    name: "Gas cost today"
+    unit_of_measurement: "€"
+    accuracy_decimals: 2
+    update_interval: 60s
+    lambda: return id(burn_s_today) / 3600.0f * ${boiler_avg_kw} * ${gas_eur_kwh};
+  - platform: template
+    name: "Gas cost yesterday"
+    id: eff_cost_yday
+    unit_of_measurement: "€"
+    accuracy_decimals: 2
+    update_interval: 15min
+    lambda: return id(burn_h_yday) * ${boiler_avg_kw} * ${gas_eur_kwh};
   - platform: template
     name: "Degree-days today"
     unit_of_measurement: "Kd"

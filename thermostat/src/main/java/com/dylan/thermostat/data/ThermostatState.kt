@@ -9,6 +9,8 @@ data class EnergyDay(
     val flowAvg: Float? = null,
     val returnAvg: Float? = null,
     val degreeDays: Float? = null,
+    val gasKwh: Float? = null,
+    val costEur: Float? = null,
 ) {
     val hasData: Boolean get() = burnerHours != null
 }
@@ -86,6 +88,10 @@ data class ThermostatState(
             Topics.FLOW_AVG_Y -> copy(yesterday = yesterday.copy(flowAvg = f))
             Topics.RET_AVG_Y -> copy(yesterday = yesterday.copy(returnAvg = f))
             Topics.HDD_Y -> copy(yesterday = yesterday.copy(degreeDays = f))
+            Topics.GAS_KWH -> copy(today = today.copy(gasKwh = f))
+            Topics.GAS_KWH_Y -> copy(yesterday = yesterday.copy(gasKwh = f))
+            Topics.COST -> copy(today = today.copy(costEur = f))
+            Topics.COST_Y -> copy(yesterday = yesterday.copy(costEur = f))
             else -> this
         }
     }
