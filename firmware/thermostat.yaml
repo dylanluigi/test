@@ -27,6 +27,9 @@ substitutions:
   t_out_fallback: "8.0"     # T_out used when Home Assistant is unreachable, °C
   sht_offset: "-1.5"        # SHT30 calibration offset, °C. 2026-12-03: read 21.0 vs 19.5 real
   outdoor_entity: "sensor.outdoor_temperature"   # HA entity with the outside temperature
+  latitude: "40.42"         # for the Open-Meteo outdoor temperature (town level is enough)
+  longitude: "-3.70"
+  condensing_return: "55.0" # return water below this = boiler condensing (efficient), °C
   screen_timeout_ms: "45000"                      # OLED off after 45 s without touching the knob
 
 esphome:
@@ -49,6 +52,29 @@ time:
     id: sntp_time
     timezone: Europe/Madrid
     on_time:
+      # Midnight: today's efficiency counters become "yesterday", then reset.
+      - seconds: 0
+        minutes: 0
+        hours: 0
+        then:
+          - lambda: |-
+              id(burn_h_yday)   = id(burn_s_today) / 3600.0f;
+              id(cond_pct_yday) = id(burn_s_today) > 0 ? 100.0f * id(cond_s_today) / id(burn_s_today) : NAN;
+              id(flow_avg_yday) = id(ticks_today) > 0 ? id(flow_sum_today) / id(ticks_today) : NAN;
+              id(ret_avg_yday)  = id(ticks_today) > 0 ? id(ret_sum_today) / id(ticks_today) : NAN;
+              id(starts_yday) = id(starts_today);
+              id(short_yday)  = id(short_today);
+              id(hdd_yday)    = id(hdd_today);
+              id(burn_s_today) = 0; id(cond_s_today) = 0; id(flow_sum_today) = 0;
+              id(ret_sum_today) = 0; id(ticks_today) = 0; id(starts_today) = 0;
+              id(short_today) = 0; id(hdd_today) = 0;
+          - component.update: eff_burn_h_yday
+          - component.update: eff_cond_yday
+          - component.update: eff_flow_yday
+          - component.update: eff_ret_yday
+          - component.update: eff_starts_yday
+          - component.update: eff_short_yday
+          - component.update: eff_hdd_yday
       # Weekdays: comfort 06:30. Weekend: comfort 08:30. Every night: eco 23:00.
       - seconds: 0
         minutes: 30
@@ -95,6 +121,81 @@ globals:
     type: uint32_t
     initial_value: "0"
   - id: last_boiler_ms      # last time the boiler answered (flow temperature received)
+    type: uint32_t
+    initial_value: "0"
+  # --- outdoor temperature from Open-Meteo
+  - id: t_out_web
+    type: float
+    initial_value: "NAN"
+  - id: t_out_web_ms
+    type: uint32_t
+    initial_value: "0"
+  # --- efficiency counters. "today" resets at local midnight; restored across reboots.
+  - id: burn_s_today        # seconds with flame on
+    type: float
+    restore_value: true
+    initial_value: "0"
+  - id: cond_s_today        # seconds with flame on AND return < condensing_return
+    type: float
+    restore_value: true
+    initial_value: "0"
+  - id: flow_sum_today      # Σ flow temp over 10 s burning ticks (for the average)
+    type: float
+    restore_value: true
+    initial_value: "0"
+  - id: ret_sum_today
+    type: float
+    restore_value: true
+    initial_value: "0"
+  - id: ticks_today         # burning ticks with valid flow/return readings
+    type: float
+    restore_value: true
+    initial_value: "0"
+  - id: starts_today
+    type: int
+    restore_value: true
+    initial_value: "0"
+  - id: short_today         # burner runs shorter than 5 min (short cycling)
+    type: int
+    restore_value: true
+    initial_value: "0"
+  - id: hdd_today           # heating degree-days, base 18 °C, from the outdoor temperature
+    type: float
+    restore_value: true
+    initial_value: "0"
+  - id: burn_h_yday
+    type: float
+    restore_value: true
+    initial_value: "NAN"
+  - id: cond_pct_yday
+    type: float
+    restore_value: true
+    initial_value: "NAN"
+  - id: flow_avg_yday
+    type: float
+    restore_value: true
+    initial_value: "NAN"
+  - id: ret_avg_yday
+    type: float
+    restore_value: true
+    initial_value: "NAN"
+  - id: starts_yday
+    type: int
+    restore_value: true
+    initial_value: "-1"
+  - id: short_yday
+    type: int
+    restore_value: true
+    initial_value: "-1"
+  - id: hdd_yday
+    type: float
+    restore_value: true
+    initial_value: "NAN"
+  - id: burn_h_total        # lifetime burner hours (since this firmware)
+    type: float
+    restore_value: true
+    initial_value: "0"
+  - id: flame_since_ms
     type: uint32_t
     initial_value: "0"
 
@@ -291,9 +392,11 @@ sensor:
     accuracy_decimals: 1
     update_interval: 60s
     lambda: |-
-      const bool ha_recent = (millis() - id(last_ha_ms)) < 3UL * 3600UL * 1000UL;
+      const bool ha_recent = id(last_ha_ms) != 0 && (millis() - id(last_ha_ms)) < 3UL * 3600UL * 1000UL;
       if (ha_recent && id(t_out_ha).has_state() && !std::isnan(id(t_out_ha).state))
         return id(t_out_ha).state;
+      if (!std::isnan(id(t_out_web)) && id(t_out_web_ms) != 0 && (millis() - id(t_out_web_ms)) < 2UL * 3600UL * 1000UL)
+        return id(t_out_web);
       return (float) ${t_out_fallback};
 
   # --- the flow temperature we ask the boiler for (0 = no heating)
@@ -326,6 +429,104 @@ sensor:
     climate_id: heat
     name: "Heat demand"
     type: HEAT
+
+  # --- efficiency counters (today = since local midnight; yesterday = previous full day)
+  - platform: template
+    name: "Burner hours today"
+    id: eff_burn_h
+    unit_of_measurement: "h"
+    accuracy_decimals: 2
+    update_interval: 60s
+    lambda: return id(burn_s_today) / 3600.0f;
+  - platform: template
+    name: "Burner hours yesterday"
+    id: eff_burn_h_yday
+    unit_of_measurement: "h"
+    accuracy_decimals: 2
+    update_interval: 15min
+    lambda: return id(burn_h_yday);
+  - platform: template
+    name: "Burner hours total"
+    unit_of_measurement: "h"
+    accuracy_decimals: 1
+    state_class: total_increasing
+    update_interval: 5min
+    lambda: return id(burn_h_total);
+  - platform: template
+    name: "Burner starts today"
+    id: eff_starts
+    accuracy_decimals: 0
+    update_interval: 60s
+    lambda: return (float) id(starts_today);
+  - platform: template
+    name: "Burner starts yesterday"
+    id: eff_starts_yday
+    accuracy_decimals: 0
+    update_interval: 15min
+    lambda: 'return id(starts_yday) < 0 ? NAN : (float) id(starts_yday);'
+  - platform: template
+    name: "Short cycles today"
+    accuracy_decimals: 0
+    update_interval: 60s
+    lambda: return (float) id(short_today);
+  - platform: template
+    name: "Short cycles yesterday"
+    id: eff_short_yday
+    accuracy_decimals: 0
+    update_interval: 15min
+    lambda: 'return id(short_yday) < 0 ? NAN : (float) id(short_yday);'
+  - platform: template
+    name: "Condensing share today"
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 60s
+    lambda: 'return id(burn_s_today) > 0 ? 100.0f * id(cond_s_today) / id(burn_s_today) : NAN;'
+  - platform: template
+    name: "Condensing share yesterday"
+    id: eff_cond_yday
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    update_interval: 15min
+    lambda: return id(cond_pct_yday);
+  - platform: template
+    name: "Avg flow while burning today"
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: 'return id(ticks_today) > 0 ? id(flow_sum_today) / id(ticks_today) : NAN;'
+  - platform: template
+    name: "Avg flow while burning yesterday"
+    id: eff_flow_yday
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    update_interval: 15min
+    lambda: return id(flow_avg_yday);
+  - platform: template
+    name: "Avg return while burning today"
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    update_interval: 60s
+    lambda: 'return id(ticks_today) > 0 ? id(ret_sum_today) / id(ticks_today) : NAN;'
+  - platform: template
+    name: "Avg return while burning yesterday"
+    id: eff_ret_yday
+    unit_of_measurement: "°C"
+    accuracy_decimals: 1
+    update_interval: 15min
+    lambda: return id(ret_avg_yday);
+  - platform: template
+    name: "Degree-days today"
+    unit_of_measurement: "Kd"
+    accuracy_decimals: 2
+    update_interval: 5min
+    lambda: return id(hdd_today);
+  - platform: template
+    name: "Degree-days yesterday"
+    id: eff_hdd_yday
+    unit_of_measurement: "Kd"
+    accuracy_decimals: 2
+    update_interval: 15min
+    lambda: return id(hdd_yday);
 
   # --- boiler data (OpenTherm)
   - platform: opentherm
@@ -370,6 +571,14 @@ binary_sensor:
     flame_on:
       name: "Boiler flame"
       id: flame
+      on_press:
+        - lambda: |-
+            id(starts_today) += 1;
+            id(flame_since_ms) = millis();
+      on_release:
+        - lambda: |-
+            if (id(flame_since_ms) != 0 && (millis() - id(flame_since_ms)) < 300000UL) id(short_today) += 1;
+            id(flame_since_ms) = 0;
     ch_active:
       name: "Boiler heating active"
     dhw_active:
@@ -498,6 +707,71 @@ interval:
             lambda: 'return !std::isnan(id(t_room).state) && id(t_room).state > id(heat).target_temperature + 0.2f;'
           then:
             - climate.pid.reset_integral_term: heat
+
+  # Efficiency counters: sample every 10 s.
+  - interval: 10s
+    then:
+      - lambda: |-
+          const float dt = 10.0f;
+          if (!std::isnan(id(t_out).state) && id(t_out).state < 18.0f)
+            id(hdd_today) += (18.0f - id(t_out).state) * dt / 86400.0f;
+          if (!id(flame).state) return;
+          id(burn_s_today) += dt;
+          id(burn_h_total) += dt / 3600.0f;
+          const float f = id(t_flow).state, r = id(t_return).state;
+          if (!std::isnan(f) && !std::isnan(r) && f > 0 && r > 0) {
+            id(flow_sum_today) += f; id(ret_sum_today) += r; id(ticks_today) += 1;
+            if (r < ${condensing_return}) id(cond_s_today) += dt;
+          }
+  # Outdoor temperature from Open-Meteo (free, no key). Plain HTTP keeps RAM free for MQTT TLS.
+  - interval: 15min
+    startup_delay: 20s
+    then:
+      - if:
+          condition:
+            wifi.connected:
+          then:
+            - http_request.get:
+                url: "http://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m"
+                capture_response: true
+                max_response_buffer_size: 2048
+                on_response:
+                  then:
+                    - lambda: |-
+                        if (response->status_code != 200) {
+                          ESP_LOGW("outdoor", "Open-Meteo HTTP %d", response->status_code);
+                          return;
+                        }
+                        json::parse_json(body, [](JsonObject root) -> bool {
+                          JsonVariant v = root["current"]["temperature_2m"];
+                          if (v.isNull()) return false;
+                          id(t_out_web) = v.as<float>();
+                          id(t_out_web_ms) = millis();
+                          ESP_LOGI("outdoor", "Open-Meteo: %.1f °C", id(t_out_web));
+                          return true;
+                        });
+                    - component.update: t_out
+                    - component.update: t_out_src
+                on_error:
+                  then:
+                    - logger.log:
+                        level: WARN
+                        format: "Open-Meteo request failed"
+
+http_request:
+  timeout: 10s
+  verify_ssl: false
+
+text_sensor:
+  - platform: template
+    name: "Outside temperature source"
+    id: t_out_src
+    update_interval: 60s
+    lambda: |-
+      const bool ha_recent = id(last_ha_ms) != 0 && (millis() - id(last_ha_ms)) < 3UL * 3600UL * 1000UL;
+      if (ha_recent && id(t_out_ha).has_state() && !std::isnan(id(t_out_ha).state)) return {"Home Assistant"};
+      if (!std::isnan(id(t_out_web)) && id(t_out_web_ms) != 0 && (millis() - id(t_out_web_ms)) < 2UL * 3600UL * 1000UL) return {"Open-Meteo"};
+      return {"Fallback ${t_out_fallback} °C"};
 
 # ------------------------------------------------------------------ display
 font:

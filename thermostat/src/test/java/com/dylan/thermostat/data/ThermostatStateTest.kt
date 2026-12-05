@@ -34,4 +34,14 @@ class ThermostatStateTest {
         assertEquals(false, s0.reduce(Topics.STATUS, "offline").online)
         assertEquals(s0, s0.reduce("thermostat/sensor/wi-fi_signal/state", "-60"))
     }
+
+    @Test fun parsesEnergyCounters() {
+        val s = s0.reduce(Topics.BURN_H, "1.25").reduce(Topics.STARTS_Y, "7")
+            .reduce(Topics.COND_Y, "nan").reduce(Topics.OUTSIDE_SRC, "Open-Meteo")
+        assertEquals(1.25f, s.today.burnerHours)
+        assertEquals(7f, s.yesterday.starts)
+        assertNull(s.yesterday.condensingPct)
+        assertFalse(s.yesterday.hasData)
+        assertEquals("Open-Meteo", s.outsideSource)
+    }
 }

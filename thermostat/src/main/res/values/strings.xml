@@ -1,3 +1,5 @@
 <resources>
     <string name="app_name">Thermostat</string>
+    <string name="widget_name">Thermostat</string>
+    <string name="widget_desc">Room temperature, target and heating on/off</string>
 </resources>

@@ -5,10 +5,15 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.dylan.thermostat.data.BrokerConfig
 import com.dylan.thermostat.data.ConnState
+import com.dylan.thermostat.data.EnergyHistory
+import com.dylan.thermostat.data.EnergyRecord
 import com.dylan.thermostat.data.MqttRepository
 import com.dylan.thermostat.data.SettingsStore
 import com.dylan.thermostat.data.ThermostatState
 import com.dylan.thermostat.data.Topics
+import com.dylan.thermostat.widget.WidgetStore
+import com.dylan.thermostat.widget.WidgetUpdater
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -16,6 +21,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import java.util.Locale
 
@@ -33,6 +41,39 @@ class ThermostatViewModel(app: Application) : AndroidViewModel(app) {
     val messages: SharedFlow<String> = _messages
 
     private val debounce = mutableMapOf<String, Job>()
+
+    private val historyStore = EnergyHistory(app)
+    private val _history = MutableStateFlow(historyStore.all())
+    /** Saved daily energy counters, newest first. */
+    val history: StateFlow<List<EnergyRecord>> = _history.asStateFlow()
+
+    init {
+        WidgetUpdater.schedule(app)
+        observeForWidgetAndHistory()
+    }
+
+    @OptIn(FlowPreview::class)
+    private fun observeForWidgetAndHistory() {
+        val ctx = getApplication<Application>()
+        // Keep the home-screen widget in step with what the app sees.
+        viewModelScope.launch {
+            state.map { WidgetStore.Snapshot.from(it) }.distinctUntilChanged().debounce(1500).collect { snap ->
+                if (snap.hasData) {
+                    WidgetStore.save(ctx, snap)
+                    WidgetUpdater.redraw(ctx)
+                }
+            }
+        }
+        // Save each "yesterday" set the thermostat reports.
+        viewModelScope.launch {
+            state.map { it.yesterday }.distinctUntilChanged().debounce(3000).collect { y ->
+                if (y.hasData) {
+                    historyStore.record(y)
+                    _history.value = historyStore.all()
+                }
+            }
+        }
+    }
 
     fun start() = repo.connect(_config.value)
     fun stop() = repo.disconnect()

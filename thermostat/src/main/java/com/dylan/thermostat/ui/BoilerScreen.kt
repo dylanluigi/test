@@ -16,10 +16,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.dylan.thermostat.data.ConnState
+import com.dylan.thermostat.data.EnergyRecord
 import com.dylan.thermostat.data.ThermostatState
 
 @Composable
-fun BoilerScreen(s: ThermostatState, conn: ConnState) {
+fun BoilerScreen(s: ThermostatState, conn: ConnState, history: List<EnergyRecord> = emptyList()) {
     ScreenHeader("OpenTherm", "Boiler") { StatusPill(conn, s.online) }
 
     SoftCard(Modifier.fillMaxWidth()) {
@@ -56,7 +57,7 @@ fun BoilerScreen(s: ThermostatState, conn: ConnState) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SettingRow(Glyph.Gauge, Palette.Accent, Palette.AccentSoft, "Flow requested", "What the thermostat asks for", "${s.flowRequest.deg(0)}C")
         SettingRow(Glyph.Thermo, Palette.Cool, Palette.CoolSoft, "Return temperature", "Water coming back", "${s.returnTemp.deg(0)}C")
-        SettingRow(Glyph.Sun, Palette.Muted, Palette.Bg, "Outside temperature", "Used for the weather curve", "${s.outsideTemp.deg(0)}C")
+        SettingRow(Glyph.Sun, Palette.Muted, Palette.Bg, "Outside temperature", s.outsideSource?.let { "From $it" } ?: "Used for the weather curve", "${s.outsideTemp.deg(0)}C")
         SettingRow(Glyph.Drop, Palette.Water, Palette.WaterSoft, "Hot water", if (s.dhwActive == true) "Heating tap water now" else "Idle", "${s.dhwSetpoint.deg(0)}C")
         SettingRow(
             Glyph.Link, if (s.boilerLink == false) Palette.Accent else Palette.Good,
@@ -69,6 +70,9 @@ fun BoilerScreen(s: ThermostatState, conn: ConnState) {
             "Boiler fault", "Reported by the boiler", when (s.boilerFault) { true -> "FAULT"; false -> "None"; null -> "--" },
         )
     }
+
+    Spacer(Modifier.height(16.dp))
+    EnergySection(s, history)
 }
 
 @Composable

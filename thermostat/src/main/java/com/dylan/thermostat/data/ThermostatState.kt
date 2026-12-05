@@ -1,5 +1,18 @@
 package com.dylan.thermostat.data
 
+/** One day of efficiency counters (all `null` until the thermostat has reported them). */
+data class EnergyDay(
+    val burnerHours: Float? = null,
+    val starts: Float? = null,
+    val shortCycles: Float? = null,
+    val condensingPct: Float? = null,
+    val flowAvg: Float? = null,
+    val returnAvg: Float? = null,
+    val degreeDays: Float? = null,
+) {
+    val hasData: Boolean get() = burnerHours != null
+}
+
 /** Snapshot of everything the thermostat reports. `null` = not received yet / unknown. */
 data class ThermostatState(
     val online: Boolean? = null,
@@ -23,6 +36,10 @@ data class ThermostatState(
     val scheduleEnabled: Boolean? = null,
     val comfortTemp: Float? = null,
     val ecoTemp: Float? = null,
+    val outsideSource: String? = null,
+    val burnerHoursTotal: Float? = null,
+    val today: EnergyDay = EnergyDay(),
+    val yesterday: EnergyDay = EnergyDay(),
 ) {
     val heatingOn: Boolean get() = mode == "heat"
 
@@ -53,6 +70,22 @@ data class ThermostatState(
             Topics.SCHEDULE -> copy(scheduleEnabled = b)
             Topics.COMFORT -> copy(comfortTemp = f)
             Topics.ECO -> copy(ecoTemp = f)
+            Topics.OUTSIDE_SRC -> copy(outsideSource = p.ifBlank { null })
+            Topics.BURN_H_TOTAL -> copy(burnerHoursTotal = f)
+            Topics.BURN_H -> copy(today = today.copy(burnerHours = f))
+            Topics.STARTS -> copy(today = today.copy(starts = f))
+            Topics.SHORT -> copy(today = today.copy(shortCycles = f))
+            Topics.COND -> copy(today = today.copy(condensingPct = f))
+            Topics.FLOW_AVG -> copy(today = today.copy(flowAvg = f))
+            Topics.RET_AVG -> copy(today = today.copy(returnAvg = f))
+            Topics.HDD -> copy(today = today.copy(degreeDays = f))
+            Topics.BURN_H_Y -> copy(yesterday = yesterday.copy(burnerHours = f))
+            Topics.STARTS_Y -> copy(yesterday = yesterday.copy(starts = f))
+            Topics.SHORT_Y -> copy(yesterday = yesterday.copy(shortCycles = f))
+            Topics.COND_Y -> copy(yesterday = yesterday.copy(condensingPct = f))
+            Topics.FLOW_AVG_Y -> copy(yesterday = yesterday.copy(flowAvg = f))
+            Topics.RET_AVG_Y -> copy(yesterday = yesterday.copy(returnAvg = f))
+            Topics.HDD_Y -> copy(yesterday = yesterday.copy(degreeDays = f))
             else -> this
         }
     }

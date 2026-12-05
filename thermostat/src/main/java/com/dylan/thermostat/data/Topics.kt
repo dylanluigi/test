@@ -42,4 +42,22 @@ object Topics {
     const val COMFORT_CMD = "$P/number/comfort_temperature/command"
     const val ECO = "$P/number/eco_temperature/state"
     const val ECO_CMD = "$P/number/eco_temperature/command"
+
+    // --- efficiency counters (firmware resets "today" at local midnight, keeps "yesterday")
+    const val OUTSIDE_SRC = "$P/sensor/outside_temperature_source/state"   // Open-Meteo | Home Assistant | Fallback …
+    const val BURN_H = "$P/sensor/burner_hours_today/state"
+    const val BURN_H_Y = "$P/sensor/burner_hours_yesterday/state"
+    const val BURN_H_TOTAL = "$P/sensor/burner_hours_total/state"
+    const val STARTS = "$P/sensor/burner_starts_today/state"
+    const val STARTS_Y = "$P/sensor/burner_starts_yesterday/state"
+    const val SHORT = "$P/sensor/short_cycles_today/state"
+    const val SHORT_Y = "$P/sensor/short_cycles_yesterday/state"
+    const val COND = "$P/sensor/condensing_share_today/state"
+    const val COND_Y = "$P/sensor/condensing_share_yesterday/state"
+    const val FLOW_AVG = "$P/sensor/avg_flow_while_burning_today/state"
+    const val FLOW_AVG_Y = "$P/sensor/avg_flow_while_burning_yesterday/state"
+    const val RET_AVG = "$P/sensor/avg_return_while_burning_today/state"
+    const val RET_AVG_Y = "$P/sensor/avg_return_while_burning_yesterday/state"
+    const val HDD = "$P/sensor/degree-days_today/state"
+    const val HDD_Y = "$P/sensor/degree-days_yesterday/state"
 }

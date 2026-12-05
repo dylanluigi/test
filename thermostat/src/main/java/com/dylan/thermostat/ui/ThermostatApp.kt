@@ -44,6 +44,7 @@ fun ThermostatApp(vm: ThermostatViewModel) {
     val s by vm.state.collectAsStateWithLifecycle()
     val conn by vm.connection.collectAsStateWithLifecycle()
     val cfg by vm.config.collectAsStateWithLifecycle()
+    val history by vm.history.collectAsStateWithLifecycle()
     var tab by rememberSaveable { mutableIntStateOf(if (cfg.isComplete) 0 else 3) }
     val ctx = LocalContext.current
 
@@ -67,7 +68,7 @@ fun ThermostatApp(vm: ThermostatViewModel) {
             ) {
                 when (t) {
                     0 -> HomeScreen(s, conn, vm, openBoiler = { tab = 1 }, openSchedule = { tab = 2 })
-                    1 -> BoilerScreen(s, conn)
+                    1 -> BoilerScreen(s, conn, history)
                     2 -> ScheduleScreen(s, conn, vm)
                     else -> SettingsScreen(cfg, conn, s.online) { vm.saveConfig(it); tab = 0 }
                 }
