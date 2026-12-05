@@ -34,6 +34,8 @@ import com.dylan.rhythmclicker.beat.TrackState
 import com.dylan.rhythmclicker.overlay.SenseBoxView
 import com.dylan.rhythmclicker.overlay.TapTargetView
 import com.dylan.rhythmclicker.overlay.makeDraggable
+import com.dylan.rhythmclicker.reflex.ReflexDetector
+import com.dylan.rhythmclicker.reflex.ReflexState
 import com.dylan.rhythmclicker.tap.TapAccessibilityService
 import com.dylan.rhythmclicker.tap.TapScheduler
 import kotlin.math.abs
@@ -66,6 +68,13 @@ class RhythmService : Service() {
     private var capW = 0; private var capH = 0
     @Volatile private var roi = IntArray(4)     // (4,) [l, t, r, b] in capture px
     @Volatile private var armed = false
+
+    // ---- modes ----
+    private enum class Mode { RHYTHM, REFLEX }
+    @Volatile private var mode = Mode.RHYTHM
+    private val reflex = ReflexDetector()
+    @Volatile private var lastReactNs = 0L       // frame timestamp → dispatch
+    private lateinit var modeBtn: TextView
     private val rgb = DoubleArray(3)            // (3,) reused per frame
 
     // ---- beat + taps ----
@@ -166,7 +175,15 @@ class RhythmService : Service() {
                     // fall back if a device reports another base.
                     val now = System.nanoTime()
                     val ts = img.timestamp.takeIf { abs(it - now) < 1_000_000_000L } ?: now
-                    tracker.onFrame(ts, rgb)
+                    if (mode == Mode.REFLEX) {
+                        if (reflex.update(ts, rgb)) {
+                            // Fire straight from the capture thread: no hop, no scheduler.
+                            TapAccessibilityService.instance?.tap(tapX, tapY, 15L)
+                            lastReactNs = System.nanoTime() - ts
+                        }
+                    } else {
+                        tracker.onFrame(ts, rgb)
+                    }
                 }
             } finally {
                 img.close()
@@ -276,12 +293,21 @@ class RhythmService : Service() {
             tracker.beatMultiplier = when (tracker.beatMultiplier) { 1.0 -> 2.0; 2.0 -> 0.5; else -> 1.0 }
             multBtn.text = when (tracker.beatMultiplier) { 2.0 -> "Beat ×2"; 0.5 -> "Beat ×½"; else -> "Beat ×1" }
         }
+        modeBtn = button("Mode: Rhythm") {
+            disarm()
+            mode = if (mode == Mode.RHYTHM) Mode.REFLEX else Mode.RHYTHM
+            modeBtn.text = if (mode == Mode.RHYTHM) "Mode: Rhythm" else "Mode: Reflex"
+            status.text = if (mode == Mode.REFLEX)
+                "REFLEX: put ▢ on the background, ⊕ where to tap.\nArm while \"Wait…\" is showing."
+            else "RHYTHM: ▢ on the pulse, ⊕ on the tap area, then Arm."
+        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = dp(8f).toInt(); setPadding(p, p, p, p)
             background = GradientDrawable().apply { setColor(0xCC000000.toInt()); cornerRadius = dp(10f) }
             addView(status)
             addView(row(button("Arm") { arm() }, button("Stop") { disarm() }, button("Quit") { stopSelf() }))
+            addView(row(modeBtn, button("▢−") { resizeBox(-16f) }, button("▢+") { resizeBox(16f) }))
             addView(row(button("−10ms") { nudge(-10) }, offsetLabel, button("+10ms") { nudge(10) }))
             addView(row(button("−1") { nudge(-1) }, button("+1") { nudge(1) }, refineBtn, multBtn))
         }
@@ -298,6 +324,17 @@ class RhythmService : Service() {
     private fun nudge(ms: Int) {
         scheduler.offsetNs += ms * 1_000_000L
         updateOffsetLabel()
+    }
+
+    /** Grow/shrink the square sense box by deltaDp, keeping its centre fixed. */
+    private fun resizeBox(deltaDp: Float) {
+        val v = sense ?: return
+        if (armed) return
+        val old = senseLp.width
+        val size = (old + dp(deltaDp).toInt()).coerceIn(dp(24f).toInt(), dp(320f).toInt())
+        senseLp.width = size; senseLp.height = size
+        senseLp.x -= (size - old) / 2; senseLp.y -= (size - old) / 2
+        wm.updateViewLayout(v, senseLp)
     }
 
     private fun updateOffsetLabel() {
@@ -329,8 +366,13 @@ class RhythmService : Service() {
         // Let injected taps pass through the markers to the app underneath.
         setTouchable(sense, senseLp, false)
         setTouchable(target, targetLp, false)
-        scheduler.resetCount()
-        tracker.arm()
+        if (mode == Mode.REFLEX) {
+            reflex.reset()
+            lastReactNs = 0L
+        } else {
+            scheduler.resetCount()
+            tracker.arm()
+        }
         armed = true
     }
 
@@ -344,7 +386,21 @@ class RhythmService : Service() {
     private val statusTick = object : Runnable {
         override fun run() {
             if (!running) return
-            if (armed) {
+            if (armed && mode == Mode.REFLEX) {
+                status.text = buildString {
+                    append(
+                        when (reflex.state) {
+                            ReflexState.LEARNING -> "REFLEX: learning wait colour…"
+                            ReflexState.WAITING -> "REFLEX: armed, waiting for change"
+                            ReflexState.FIRED -> "REFLEX: tapped, waiting for wait colour"
+                        }
+                    )
+                    val wc = reflex.waitColour
+                    append("\nwait rgb(%.0f, %.0f, %.0f)  θ=%.0f".format(wc[0], wc[1], wc[2], reflex.threshold))
+                    append("\ntaps ${reflex.fireCount}")
+                    if (lastReactNs > 0) append("  frame→tap %.1f ms".format(lastReactNs / 1e6))
+                }
+            } else if (armed) {
                 val f = tracker.fit
                 val st = tracker.state
                 status.text = buildString {
