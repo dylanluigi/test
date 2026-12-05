@@ -27,13 +27,22 @@ enum class ReflexState { LEARNING, WAITING, FIRED }
  * transition, and never because a result screen changed to something else.
  * w is fixed after learning (no drift), so a slowly changing result screen
  * can't become the new "wait" colour.
+ *
+ * Every-change mode ([everyChange] = true, the default): after firing, the
+ * reference w follows the new colour with a fast EMA (β = 0.5, lag ≈ one
+ * frame-to-frame step) and re-arms once c has stayed within θ/2 of it for
+ * [settleNs]. Every jump of size > θ between stable colours then yields
+ * exactly one tap, whatever the colours are.
  */
 class ReflexDetector(
     private val k: Double = 8.0,
     private val dMin: Double = 30.0,
     private val learnNs: Long = 150_000_000L,
     private val rearmNs: Long = 120_000_000L,
+    private val settleNs: Long = 50_000_000L,
 ) {
+    @Volatile var everyChange: Boolean = true
+
     @Volatile var state: ReflexState = ReflexState.LEARNING; private set
     @Volatile var fireCount: Int = 0; private set
 
@@ -74,10 +83,20 @@ class ReflexDetector(
                     state = ReflexState.FIRED
                     fireCount++
                     backSince = Long.MIN_VALUE
+                    if (everyChange) c.copyInto(w)   // new reference = new colour
                     return true
                 }
             }
-            ReflexState.FIRED -> {
+            ReflexState.FIRED -> if (everyChange) {
+                val d = dist(c)
+                for (i in 0 until 3) w[i] += 0.5 * (c[i] - w[i])
+                if (d < 0.5 * threshold) {
+                    if (backSince == Long.MIN_VALUE) backSince = tNs
+                    if (tNs - backSince >= settleNs) state = ReflexState.WAITING
+                } else {
+                    backSince = Long.MIN_VALUE
+                }
+            } else {
                 if (dist(c) < 0.5 * threshold) {
                     if (backSince == Long.MIN_VALUE) backSince = tNs
                     if (tNs - backSince >= rearmNs) state = ReflexState.WAITING

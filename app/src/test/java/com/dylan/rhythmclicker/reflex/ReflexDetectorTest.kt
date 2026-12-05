@@ -25,7 +25,7 @@ class ReflexDetectorTest {
     fun firesOncePerChangeOnFirstChangedFrame() {
         for (seed in 0L until 50L) {
             val rng = Random(seed)
-            val det = ReflexDetector()
+            val det = ReflexDetector().apply { everyChange = false }
             val fps = 60.0
             val nRounds = 5
             // Per round: wait 1–4 s, go 0.3 s, result 0.6 s.
@@ -64,5 +64,40 @@ class ReflexDetectorTest {
         }
         assertEquals(0, fired)
         assertEquals(ReflexState.WAITING, det.state)
+    }
+
+    /** Every-change mode: one tap per jump between any stable colours. */
+    @Test
+    fun everyChangeFiresOnEachTransition() {
+        val palette = arrayOf(teal, go, result, doubleArrayOf(200.0, 40.0, 40.0))
+        for (seed in 0L until 50L) {
+            val rng = Random(seed)
+            val det = ReflexDetector()                       // everyChange = true
+            val changes = ArrayList<Double>()
+            val colours = ArrayList<DoubleArray>()
+            var tSeg = 0.0
+            var prev = 0
+            colours += palette[0]; changes += 0.0
+            for (r in 0 until 12) {
+                tSeg += 0.25 + 1.5 * rng.nextDouble()        // each colour shown 0.25–1.75 s
+                var nxt = rng.nextInt(palette.size)
+                if (nxt == prev) nxt = (nxt + 1) % palette.size
+                colours += palette[nxt]; changes += tSeg; prev = nxt
+            }
+            val end = tSeg + 1.0
+            val fires = ArrayList<Double>()
+            var j = 0
+            var t = 0.0
+            while (t < end) {
+                while (j + 1 < changes.size && changes[j + 1] <= t) j++
+                if (det.update((t * 1e9).toLong(), colour(colours[j], t, rng))) fires += t
+                t += 1.0 / 60
+            }
+            assertEquals("seed=$seed", changes.size - 1, fires.size)
+            for (r in 1 until changes.size) {
+                val delay = fires[r - 1] - changes[r]
+                assertTrue("seed=$seed r=$r delay=$delay", delay >= 0 && delay < 1.0 / 60 + 1e-9)
+            }
+        }
     }
 }

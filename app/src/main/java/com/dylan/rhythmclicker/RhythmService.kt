@@ -75,6 +75,7 @@ class RhythmService : Service() {
     private val reflex = ReflexDetector()
     @Volatile private var lastReactNs = 0L       // frame timestamp → dispatch
     private lateinit var modeBtn: TextView
+    private lateinit var rearmBtn: TextView
     private val rgb = DoubleArray(3)            // (3,) reused per frame
 
     // ---- beat + taps ----
@@ -301,6 +302,10 @@ class RhythmService : Service() {
                 "REFLEX: put ▢ on the background, ⊕ where to tap.\nArm while \"Wait…\" is showing."
             else "RHYTHM: ▢ on the pulse, ⊕ on the tap area, then Arm."
         }
+        rearmBtn = button("Re-arm: every change") {
+            reflex.everyChange = !reflex.everyChange
+            rearmBtn.text = if (reflex.everyChange) "Re-arm: every change" else "Re-arm: wait colour"
+        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             val p = dp(8f).toInt(); setPadding(p, p, p, p)
@@ -308,6 +313,7 @@ class RhythmService : Service() {
             addView(status)
             addView(row(button("Arm") { arm() }, button("Stop") { disarm() }, button("Quit") { stopSelf() }))
             addView(row(modeBtn, button("▢−") { resizeBox(-16f) }, button("▢+") { resizeBox(16f) }))
+            addView(row(rearmBtn))
             addView(row(button("−10ms") { nudge(-10) }, offsetLabel, button("+10ms") { nudge(10) }))
             addView(row(button("−1") { nudge(-1) }, button("+1") { nudge(1) }, refineBtn, multBtn))
         }
@@ -392,11 +398,12 @@ class RhythmService : Service() {
                         when (reflex.state) {
                             ReflexState.LEARNING -> "REFLEX: learning wait colour…"
                             ReflexState.WAITING -> "REFLEX: armed, waiting for change"
-                            ReflexState.FIRED -> "REFLEX: tapped, waiting for wait colour"
+                            ReflexState.FIRED ->
+                                if (reflex.everyChange) "REFLEX: tapped, settling…" else "REFLEX: tapped, waiting for wait colour"
                         }
                     )
                     val wc = reflex.waitColour
-                    append("\nwait rgb(%.0f, %.0f, %.0f)  θ=%.0f".format(wc[0], wc[1], wc[2], reflex.threshold))
+                    append("\nref rgb(%.0f, %.0f, %.0f)  θ=%.0f".format(wc[0], wc[1], wc[2], reflex.threshold))
                     append("\ntaps ${reflex.fireCount}")
                     if (lastReactNs > 0) append("  frame→tap %.1f ms".format(lastReactNs / 1e6))
                 }
