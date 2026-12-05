@@ -27,8 +27,8 @@ substitutions:
   t_out_fallback: "8.0"     # T_out used when Home Assistant is unreachable, °C
   sht_offset: "-1.5"        # SHT30 calibration offset, °C. 2026-12-03: read 21.0 vs 19.5 real
   outdoor_entity: "sensor.outdoor_temperature"   # HA entity with the outside temperature
-  latitude: "40.42"         # for the Open-Meteo outdoor temperature (town level is enough)
-  longitude: "-3.70"
+  latitude: "39.57"         # for the Open-Meteo outdoor temperature (town level is enough)
+  longitude: "2.65"   # Palma de Mallorca
   condensing_return: "55.0" # return water below this = boiler condensing (efficient), °C
   screen_timeout_ms: "45000"                      # OLED off after 45 s without touching the knob
 
