@@ -12,7 +12,8 @@
 #     u        = PID(e) ∈ [0, 1]                         heat demand (ESPHome pid climate)
 #     T_curve  = T_set + k·(T_set − T_out)               weather curve (steady-state heat balance)
 #     T_ceil   = clamp(T_curve + 10, 35, T_max)          weather-scheduled ceiling
-#     T_flow   = T_min + u·(T_ceil − T_min)   if u ≥ 0.01, else 0 (CH off)
+#     T_flow   = T_min + u·(T_ceil − T_min)   while heat_call, else 0 (CH off)
+#     heat_call: on at u ≥ demand_on, off at u < demand_off, min on/off time min_on_s/min_off_s
 #  If the room temperature is unknown: T_flow = clamp(T_curve, T_min, 45) (open loop).
 #  If Home Assistant has been away > 3 h: T_out = ${t_out_fallback} °C.
 # =====================================================================================
@@ -32,6 +33,10 @@ substitutions:
   boiler_avg_kw: "10.0"     # average boiler power while lit, kW. ESTIMATE: calibrate from the gas meter
   gas_eur_kwh: "0.0822"     # all-in variable €/kWh (Endesa RL.1, Oct 2026): 0.093649 × (1 − 30 % discounts)
                             #   + 0.00234 HC tax, then + 21 % VAT. Fixed 0.233 €/day is not included.
+  demand_on: "0.05"         # heat call starts when PID demand u >= this (boiler + pump on)
+  demand_off: "0.02"        # ...and stops when u < this. Set both to "0.01" for the old behaviour
+  min_on_s: "480"           # anti short-cycling: heat call stays on at least 8 min...
+  min_off_s: "480"          # ...and off at least 8 min (mode OFF always stops at once)
   condensing_return: "55.0" # return water below this = boiler condensing (efficient), °C
   screen_timeout_ms: "45000"                      # OLED off after 45 s without touching the knob
 
@@ -110,6 +115,12 @@ globals:
   - id: pid_demand          # u ∈ [0,1], written by the PID climate through pid_out
     type: float
     initial_value: "0.0"
+  - id: heat_call           # CH request to the boiler (hysteresis + min on/off time on top of u)
+    type: bool
+    initial_value: "false"
+  - id: heat_call_ms        # millis() of the last heat_call change; 0 = none yet since boot
+    type: uint32_t
+    initial_value: "0"
   - id: page                # 0 = heating, 1 = hot water, 2 = boiler info
     type: int
     initial_value: "0"
@@ -415,7 +426,10 @@ sensor:
     lambda: |-
       auto clampf = [](float x, float lo, float hi) { return x < lo ? lo : (x > hi ? hi : x); };
       const float T_MIN = ${flow_min}, T_MAX = ${flow_max}, K = ${wc_slope};
-      if (id(heat).mode == climate::CLIMATE_MODE_OFF) return 0.0f;
+      if (id(heat).mode == climate::CLIMATE_MODE_OFF) {
+        id(heat_call) = false;                       // OFF stops at once, no min-on-time
+        return 0.0f;
+      }
       const float t_set = id(heat).target_temperature;
       const float tout = std::isnan(id(t_out).state) ? (float) ${t_out_fallback} : id(t_out).state;
       // Weather curve: at steady state, heat loss UA·(T_set − T_out) must equal radiator
@@ -426,7 +440,20 @@ sensor:
         return clampf(curve, T_MIN, 45.0f);
       }
       const float u = id(pid_demand);
-      if (u < 0.01f) return 0.0f;                    // no demand: CH bit off, boiler idles
+      // Heat call with hysteresis and minimum on/off time: CH off (pump + burner off)
+      // for the small corrections near the target instead of trickling at 1 % demand.
+      const uint32_t now = millis();
+      const bool want = id(heat_call) ? (u >= ${demand_off}) : (u >= ${demand_on});
+      if (want != id(heat_call)) {
+        const uint32_t held = now - id(heat_call_ms);
+        const uint32_t min_ms = (id(heat_call) ? ${min_on_s} : ${min_off_s}) * 1000UL;
+        if (id(heat_call_ms) == 0 || held >= min_ms) {
+          id(heat_call) = want;
+          id(heat_call_ms) = now;
+          ESP_LOGI("heat", "Heat call %s (demand %.1f %%)", want ? "ON" : "OFF", u * 100.0f);
+        }
+      }
+      if (!id(heat_call)) return 0.0f;               // CH bit off, boiler and pump idle
       const float ceil_t = clampf(curve + 10.0f, 35.0f, T_MAX);
       return T_MIN + u * (ceil_t - T_MIN);
 
