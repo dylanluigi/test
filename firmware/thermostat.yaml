@@ -25,6 +25,8 @@ substitutions:
   flow_min: "25.0"          # T_min: lowest useful flow temperature, °C
   flow_max: "60.0"          # T_max: highest flow temperature we ever ask for, °C
   wc_slope: "1.3"           # k: weather-curve slope (typ. 1.0–1.5 for radiators)
+  boost_gain: "15.0"        # warm-up boost: extra flow °C per °C the room is below target
+  boost_deadband: "0.3"     # no boost within this many °C of target
   t_out_fallback: "8.0"     # T_out used when Home Assistant is unreachable, °C
   sht_offset: "-1.5"        # SHT30 calibration offset, °C. 2026-12-03: read 21.0 vs 19.5 real
   outdoor_entity: "sensor.outdoor_temperature"   # HA entity with the outside temperature
@@ -454,7 +456,14 @@ sensor:
         }
       }
       if (!id(heat_call)) return 0.0f;               // CH bit off, boiler and pump idle
-      const float ceil_t = clampf(curve + 10.0f, 35.0f, T_MAX);
+      // Warm-up boost: when the room is well below target, raise the ceiling in proportion
+      // to the error (boost_gain °C of flow per °C of room error beyond boost_deadband), up
+      // to T_MAX. Near target it falls back to the weather curve, keeping water low for
+      // condensing. Without it, a 21 °C target at 10 °C outside capped flow at ~45 °C and the
+      // boiler short-cycled on return ≈ flow (seen 2026-12-07: 35 starts, 19 under 5 min).
+      const float err = t_set - id(t_room).state;
+      const float boost = err > ${boost_deadband} ? ${boost_gain} * (err - ${boost_deadband}) : 0.0f;
+      const float ceil_t = clampf(curve + 10.0f + boost, 35.0f, T_MAX);
       return T_MIN + u * (ceil_t - T_MIN);
 
   - platform: pid
