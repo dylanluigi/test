@@ -95,6 +95,12 @@ class ThermostatViewModel(app: Application) : AndroidViewModel(app) {
     fun setEco(v: Float) = sendDebounced(Topics.ECO_CMD, Topics.ECO, v.coerceIn(10f, 22f))
     fun setDhwSetpoint(v: Float) = sendDebounced(Topics.DHW_SET_CMD, Topics.DHW_SET, v.coerceIn(40f, 60f))
 
+    /** Schedule start times in minutes since midnight; the firmware stores them in 5-minute steps. */
+    fun setWeekdayStart(min: Int) = send(Topics.WEEKDAY_START_CMD, Topics.WEEKDAY_START, snap5(min))
+    fun setWeekendStart(min: Int) = send(Topics.WEEKEND_START_CMD, Topics.WEEKEND_START, snap5(min))
+    fun setEcoStart(min: Int) = send(Topics.ECO_START_CMD, Topics.ECO_START, snap5(min))
+    private fun snap5(min: Int) = (((min + 2) / 5 * 5) % 1440).toString()
+
     private fun onOff(on: Boolean) = if (on) "ON" else "OFF"
 
     private fun send(cmd: String, stateTopic: String, payload: String) {

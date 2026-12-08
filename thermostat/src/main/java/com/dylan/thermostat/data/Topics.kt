@@ -42,6 +42,13 @@ object Topics {
     const val COMFORT_CMD = "$P/number/comfort_temperature/command"
     const val ECO = "$P/number/eco_temperature/state"
     const val ECO_CMD = "$P/number/eco_temperature/command"
+    // Schedule start times, minutes since midnight (390 = 06:30); saved in the thermostat's flash
+    const val WEEKDAY_START = "$P/number/weekday_comfort_start/state"
+    const val WEEKDAY_START_CMD = "$P/number/weekday_comfort_start/command"
+    const val WEEKEND_START = "$P/number/weekend_comfort_start/state"
+    const val WEEKEND_START_CMD = "$P/number/weekend_comfort_start/command"
+    const val ECO_START = "$P/number/eco_start/state"
+    const val ECO_START_CMD = "$P/number/eco_start/command"
 
     // --- efficiency counters (firmware resets "today" at local midnight, keeps "yesterday")
     const val OUTSIDE_SRC = "$P/sensor/outside_temperature_source/state"   // Open-Meteo | Home Assistant | Fallback …

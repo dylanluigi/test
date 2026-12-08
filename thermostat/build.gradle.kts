@@ -12,8 +12,8 @@ android {
         applicationId = "com.dylan.thermostat"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.4"
+        versionCode = 6
+        versionName = "1.5"
     }
 
     // Same fixed debug key as :app, so every CI build installs as an update.

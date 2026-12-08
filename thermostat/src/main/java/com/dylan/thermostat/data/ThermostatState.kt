@@ -38,6 +38,9 @@ data class ThermostatState(
     val scheduleEnabled: Boolean? = null,
     val comfortTemp: Float? = null,
     val ecoTemp: Float? = null,
+    val weekdayStartMin: Int? = null,
+    val weekendStartMin: Int? = null,
+    val ecoStartMin: Int? = null,
     val outsideSource: String? = null,
     val burnerHoursTotal: Float? = null,
     val today: EnergyDay = EnergyDay(),
@@ -72,6 +75,9 @@ data class ThermostatState(
             Topics.SCHEDULE -> copy(scheduleEnabled = b)
             Topics.COMFORT -> copy(comfortTemp = f)
             Topics.ECO -> copy(ecoTemp = f)
+            Topics.WEEKDAY_START -> copy(weekdayStartMin = f?.let { Math.round(it) })
+            Topics.WEEKEND_START -> copy(weekendStartMin = f?.let { Math.round(it) })
+            Topics.ECO_START -> copy(ecoStartMin = f?.let { Math.round(it) })
             Topics.OUTSIDE_SRC -> copy(outsideSource = p.ifBlank { null })
             Topics.BURN_H_TOTAL -> copy(burnerHoursTotal = f)
             Topics.BURN_H -> copy(today = today.copy(burnerHours = f))
